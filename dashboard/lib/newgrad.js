@@ -19,11 +19,13 @@ export const MAX_YEARS_EXP = 2;
 
 // Interns have their own tab, so they never count as New Grad no matter how a
 // source labels them. Exported so the job table buckets on the same regex.
-export const INTERN_RE = /\bintern(ship)?\b/i;
+export const INTERN_RE = /\bintern(ship)?s?\b/i;
 
 const NEWGRAD_REPOS = new Set(['simplify-newgrad', 'vansh-newgrad']);
 
 export function isNewGrad(r) {
+  // Claude judged it not relevant (engine/llm_fit.py), whatever the source.
+  if (r.llm_junior_ok === false) return false;
   const source = (r.source || '').toLowerCase();
 
   if (NEWGRAD_REPOS.has(source)) return true;

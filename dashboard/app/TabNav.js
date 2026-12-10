@@ -18,14 +18,14 @@ const TABS = [
 
 const SOURCES = [
   { href: '/all', label: 'Main feed' },
-  { href: '/jobright', label: 'Jobright' },
   { href: '/jobspy', label: 'JobSpy' },
 ];
 
-// Still routable, just off the menus: their scrapers are not running, so the
-// tables hold nothing newer than summer 2026. Listed so the tab bar still shows
-// (and offers a way back) when one is opened by URL.
-const HIDDEN = ['/handshake', '/wellfound'];
+// Still routable, just off the menus: their scrapers are not running (Jobright
+// switched off 2026-12-10 for its repeat-heavy feed), so the tables hold
+// nothing new. Listed so the tab bar still shows (and offers a way back) when
+// one is opened by URL.
+const HIDDEN = ['/jobright', '/handshake', '/wellfound'];
 
 const tabClass = (active) =>
   `-mb-px border-b-2 px-4 py-2 text-sm ${

@@ -19,12 +19,11 @@ const SINCE = [
 // aggregates many scrapers, so it reports its own per-row source.
 const BOARDS = [
   { table: 'jobs', board: (r) => r.source || 'jobs' },
-  { table: 'jobright_jobs', board: () => 'Jobright' },
   { table: 'jobspy_jobs', board: (r) => r.site || 'JobSpy' },
   { table: 'wellfound_jobs', board: () => 'Wellfound' },
 ];
 
-const INTERN_RE = /\bintern(ship)?\b/i;
+const INTERN_RE = /\bintern(ship)?s?\b/i;
 function isIntern(r) {
   return r.role_type === 'intern'
     || INTERN_RE.test(r.title || '')
@@ -82,7 +81,11 @@ export default function InternView({ referredOnly } = {}) {
         }
         const { data, error } = await q;
         if (error) return { err: `${b.table}: ${error.message}` };
-        const norm = (data || []).filter(isIntern).map((r) => ({
+        // Claude's "not relevant" verdict hides a role (engine/llm_fit.py); an
+        // unjudged one (null) still shows. A Referral pick overrides it.
+        const norm = (data || [])
+          .filter((r) => isIntern(r) && (referredOnly || r.llm_junior_ok !== false))
+          .map((r) => ({
           key: `${b.table}:${r.id}`,
           table: b.table,
           id: r.id,

@@ -27,7 +27,7 @@ const TABS = [
 // Same buckets as the main Jobs page. JobSpy keyword searches return noisy
 // titles, so classify by the actual title (not the stored role_type) -- that's
 // what surfaces mismatches into "Other".
-const INTERN_RE = /\bintern(ship)?\b/i;
+const INTERN_RE = /\bintern(ship)?s?\b/i;
 const NEWGRAD_RE = /\b(new\s?grad(uate)?|early\s?career|entry[-\s]?level|university\s?grad(uate)?|associate engineer)\b/i;
 function roleOf(job) {
   const t = job.title || '';
