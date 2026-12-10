@@ -40,6 +40,7 @@ from newgrad import is_newgrad  # noqa: E402
 import config_store  # noqa: E402
 from store import SupabaseStore  # noqa: E402
 from collectors.jobhive import LAST_RUN_STATS as jobhive_stats  # noqa: E402
+from collectors.jobhive import full_description  # noqa: E402
 
 load_dotenv(find_dotenv())
 
@@ -148,8 +149,11 @@ def judge_fit(listings):
     verdicts = {}
     with ThreadPoolExecutor(max_workers=FIT_WORKERS) as pool:
         futures = {
-            pool.submit(llm_fit.judge, l.title, l.company,
-                        ", ".join(l.locations), l.description): l.key
+            # full_description() may make a network call (Apple), so it runs
+            # inside the worker, not while submitting.
+            pool.submit(lambda l=l: llm_fit.judge(l.title, l.company,
+                                                  ", ".join(l.locations),
+                                                  full_description(l))): l.key
             for l in candidates
         }
         for future in futures:

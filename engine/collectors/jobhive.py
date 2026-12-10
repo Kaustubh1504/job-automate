@@ -14,11 +14,14 @@ Company list and filter live at the project root:
     config/keywords.json  -- include/exclude title terms (optional)
 """
 
+import html
 import random
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+import httpx
 from jobhive.scrapers import get_scraper
 
 import config_store
@@ -32,6 +35,15 @@ from yoe import min_years
 MAX_WORKERS = 16            # ~3,300 targets; higher concurrency keeps the run well under its timeout
 JITTER_RANGE = (1.0, 5.0)   # seconds; randomized pause before each company scrape
 REQUEST_TIMEOUT = 120       # seconds; per-request timeout for every ATS scraper
+
+# The qualifications -- where the years bar lives -- are not in `description`
+# for two big boards. Amazon ships them in `raw`; Apple's search hits omit them
+# entirely, so they come from its per-job detail call (see full_description).
+AMAZON_QUAL_FIELDS = (("basic_qualifications", "Basic qualifications"),
+                      ("preferred_qualifications", "Preferred qualifications"))
+APPLE_QUAL_FIELDS = (("minimumQualifications", "Minimum qualifications"),
+                     ("preferredQualifications", "Preferred qualifications"))
+APPLE_DETAIL_URL = "https://jobs.apple.com/api/v1/jobDetails/{}"
 
 # Scrape health from the most recent collect(), read by run.py for the Discord
 # digest. Mutated in place so importers see the latest run's counts.
@@ -68,8 +80,37 @@ def _annual_usd(job):
     return amount * factor if amount and factor else None
 
 
+def _sections(source, fields):
+    return [f"{label}:\n{source[k]}" for k, label in fields
+            if isinstance(source.get(k), str) and source[k].strip()]
+
+
+def _jd_text(job):
+    # Qualifications first, so the MAX_JD_CHARS cut can never drop them.
+    parts = _sections(job.raw or {}, AMAZON_QUAL_FIELDS) + [job.description or ""]
+    return html.unescape(re.sub(r"<[^>]+>", "\n", "\n\n".join(parts))).strip()
+
+
+def full_description(listing):
+    """The JD the fit judge reads: Apple's qualifications prepended, fetched here
+    for the few new candidates rather than for all ~6k scraped Apple roles. Any
+    failure falls back to the summary the listing already carries."""
+    if not listing.description or not listing.key.startswith("apple:"):
+        return listing.description
+    position_id = listing.key.split(":", 1)[1].split("@", 1)[0]   # drop "@locN"
+    try:
+        detail = httpx.get(APPLE_DETAIL_URL.format(position_id),
+                           headers={"Accept": "application/json"},
+                           timeout=REQUEST_TIMEOUT).json().get("res") or {}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return listing.description
+    parts = _sections(detail, APPLE_QUAL_FIELDS) + [listing.description]
+    return "\n\n".join(parts)[:MAX_JD_CHARS]
+
+
 def _to_listing(job):
-    years = min_years(job.description)
+    text = _jd_text(job)
+    years = min_years(text)
     # Only these reach the fit judge, so only these carry their JD in memory: a
     # posting stating more than the bar, or an internship (bucketed by title and
     # never New Grad), is not worth a call. Sponsorship is left to the model --
@@ -90,7 +131,7 @@ def _to_listing(job):
         min_years_exp=years,
         # Truncated and candidates-only: the full set is ~40k listings a cycle,
         # and holding every description would cost ~200MB for nothing.
-        description=(job.description or "")[:MAX_JD_CHARS] if candidate else None,
+        description=text[:MAX_JD_CHARS] if candidate else None,
     )
 
 

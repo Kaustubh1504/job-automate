@@ -46,7 +46,10 @@ CLI = os.environ.get("JOBFIT_CLI", "claude")
 MODEL = os.environ.get("JOBFIT_MODEL", "haiku")
 
 # The requirements section is what decides this, and it is sent on every call.
-MAX_JD_CHARS = 4000
+# Greenhouse/Ashby/Eightfold put it after a long intro, so a 4000 cut routinely
+# dropped it and the model ruled "no years stated". 12000 covers the scrapers'
+# own caps (10k-12k).
+MAX_JD_CHARS = 12000
 
 # Consecutive failures after which the rest of the run is skipped. Not logged in
 # and CLI-missing both fail every time; 150 sequential 120s timeouts would stall
@@ -82,7 +85,9 @@ SYSTEM = (
     "You screen software job postings for one specific candidate, who has:\n"
     f"{CANDIDATE_PROFILE}\n\n"
     "Set junior_ok by these rules, in order:\n"
-    f"1. If the posting requires MORE than {MAX_YEARS_EXP} years of experience, false.\n"
+    f"1. If the posting asks for MORE than {MAX_YEARS_EXP} years of experience anywhere, "
+    "false. This includes preferred, nice-to-have, and bonus qualifications, not just "
+    "the required ones: \"Preferred: 3+ years\" is false.\n"
     "2. If the title is senior, staff, principal, lead, architect, director, or a "
     "management role, false.\n"
     "3. If a PhD or doctorate is REQUIRED, false -- as is deep specialisation this "
@@ -93,7 +98,7 @@ SYSTEM = (
     "a security clearance, set sponsorship_ok false AND junior_ok false.\n"
     "5. If the location is outside the United States, false. US locations and remote "
     "roles within the US are fine.\n"
-    "6. If the posting states NO experience requirement, decide whether this "
+    "6. If the posting states NO years anywhere, decide whether this "
     "candidate would plausibly be considered, given the profile above. A master's "
     "degree plus internships and a year of work is a credible early-career "
     "background, so a general software engineering role with no stated bar is true.\n"
