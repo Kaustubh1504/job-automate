@@ -1,5 +1,5 @@
 [Unit]
-Description=Jobright + JobSpy scrapers (-> jobright_jobs / jobspy_jobs + Discord)
+Description=JobSpy scraper (-> jobspy_jobs + Discord)
 After=network-online.target
 Wants=network-online.target
 
@@ -9,10 +9,12 @@ User=rpi
 Group=rpi
 WorkingDirectory=/home/rpi/job-automate/engine
 EnvironmentFile=/home/rpi/job-automate/.env
-# Two scrapers share this one oneshot (run sequentially), so they share the
-# jobright timer rather than each getting its own. jobright is fast; jobspy
-# scrapes 4 boards and is slower, hence the larger timeout below.
-ExecStart=/home/rpi/job-automate/.venv/bin/python /home/rpi/job-automate/engine/jobright.py
+# Only JobSpy runs here now. jobright.py shared this oneshot until 2026-12-10,
+# when it was switched off: its feed was mostly the same role repeated per
+# city, ~60% of the Interns view. The unit keeps its jobright name so the timer
+# and the Pi's installed copy stay matched; add the jobright.py ExecStart back
+# (before jobspy) to turn it on again. jobspy scrapes several boards and is
+# slow, hence the larger timeout below.
 ExecStart=/home/rpi/job-automate/.venv/bin/python /home/rpi/job-automate/engine/jobspy_scraper.py
 TimeoutStartSec=900
 

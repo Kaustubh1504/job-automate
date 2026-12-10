@@ -25,10 +25,13 @@ MAX_YEARS_EXP = 2
 
 NEWGRAD_REPOS = {"simplify-newgrad", "vansh-newgrad"}
 
-INTERN_RE = re.compile(r"\bintern(ship)?\b", re.I)
+INTERN_RE = re.compile(r"\bintern(ship)?s?\b", re.I)
 
 
 def is_newgrad(listing):
+    # Claude judged it not relevant (engine/llm_fit.py), whatever the source.
+    if listing.llm_junior_ok is False:
+        return False
     if INTERN_RE.search(listing.title or ""):
         return False
 

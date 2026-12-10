@@ -25,6 +25,7 @@ import math
 import os
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import notifiers  # noqa: E402,F401  (importing registers every provider)
 from notifiers.base import get_notifier  # noqa: E402
 import config_store  # noqa: E402  (engine/ -- centralized title-exclude keywords)
+import llm_fit  # noqa: E402  (engine/ -- Claude's relevance verdict)
 
 # Per-group scrape settings (each runs as its own jobspy call, per search).
 # LinkedIn is proxied (JOBSPY_PROXIES) so we can pull deep without tripping its
@@ -241,6 +243,23 @@ def save(rows):
     resp.raise_for_status()
 
 
+def judge_new(rows, known_ids):
+    """Claude's relevance verdict (engine/llm_fit.py) on the rows never stored
+    before, judged from title/company/location. Returns those rows, carrying
+    llm_junior_ok / llm_reason (None where the judge failed)."""
+    new = [r for r in rows if r["id"] not in known_ids]
+    if not new:
+        return []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        verdicts = list(pool.map(
+            lambda r: llm_fit.judge(r["title"], r["company"], r["location"], None), new))
+    for r, v in zip(new, verdicts):
+        r["llm_junior_ok"] = v["junior_ok"] if v else None
+        r["llm_reason"] = v["reason"] if v else None
+    print(f"[jobfit] {sum(1 for v in verdicts if v)}/{len(new)} judged", file=sys.stderr)
+    return new
+
+
 def main():
     found = scrape()
     existing = _existing_ids()           # (id->batch, seen dedup keys) or None
@@ -254,8 +273,24 @@ def main():
         id_to_batch = existing[0]
         for r in rows:
             r["batch_id"] = id_to_batch.get(r["id"], batch_id)
+    # Judge only rows never stored before -- and none at all when the stored set
+    # is unknown, rather than paying for all ~500. They save separately, because
+    # a bulk upsert needs uniform keys and the re-seen rows must not send llm_*
+    # (merge-duplicates would blank the verdicts earlier runs wrote).
+    new_rows = judge_new(rows, existing[0]) if existing is not None else []
+    new_ids = {r["id"] for r in new_rows}
     try:
-        save(rows)
+        save([r for r in rows if r["id"] not in new_ids])
+        if new_rows:
+            try:
+                save(new_rows)
+            except requests.HTTPError as e:
+                if "PGRST204" not in e.response.text:     # not a missing column
+                    raise
+                print("[jobspy] llm_* columns missing from jobspy_jobs -- saved without "
+                      "verdicts. Apply deploy/jobspy_fit_columns.sql.", file=sys.stderr)
+                save([{k: v for k, v in r.items() if not k.startswith("llm_")}
+                      for r in new_rows])
     except Exception as e:
         print(f"[jobspy] store failed (does table 'jobspy_jobs' exist?): {e}", file=sys.stderr)
 
@@ -270,6 +305,8 @@ def main():
         candidates, announced = [], set()
         for r in rows:
             if not (r.get("title") and INTERN_RE.search(r["title"])):
+                continue
+            if r.get("llm_junior_ok") is False:    # judged not relevant; unjudged still pings
                 continue
             k = _dedup_key(r)
             if k in seen or k in announced:  # seen in a prior run, or a repost within this run

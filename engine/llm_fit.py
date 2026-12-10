@@ -1,13 +1,20 @@
-"""Is this role realistic for 0-3 years of experience? Judged by Claude.
+"""Is this job relevant to the candidate? Judged by Claude.
 
-Runs on the NEW jobhive rows of a poll, after the keyword gate and after the
-state-file dedup -- never on the raw scrape. That placement is the whole cost
-story: the gate+dedup set is ~150 rows/day, while the raw scrape is ~3,300
-companies' full boards (hundreds of roles each).
+Relevant means: a software, AI/ML or data role, in the US, at the right level --
+a Summer 2027 internship, or a full-time role within the years bar. A false
+verdict hides the job from the dashboard's Interns / New Grad views and keeps it
+out of the Discord digests; the row is still stored.
 
-engine/yoe.py runs first and is a free prefilter: a JD that states "8+ years"
-never reaches the model. Only the candidates (no number stated, or <= 3) are
-sent, which is ~45% of jobs.
+Runs on the NEW rows of a poll, after the keyword gate and after the state-file
+dedup -- never on the raw scrape. That placement is the whole cost story: the
+gate+dedup set is a few hundred rows/day, while jobhive's raw scrape alone is
+~3,300 companies' full boards (hundreds of roles each). Every source but Nokia
+and NUworks is judged (see run.py UNJUDGED_SOURCES); jobspy_scraper.py judges
+its own new rows.
+
+Only jobhive carries a job description. Every other source is judged from its
+title, company and location. On jobhive, engine/yoe.py runs first as a free
+prefilter: a full-time JD that states "8+ years" never reaches the model.
 
 Transport is the **Claude Code CLI** (`claude -p`), not the Anthropic SDK, so
 this runs on the subscription rather than a per-token API key. Consequences
@@ -23,8 +30,9 @@ worth knowing:
 FAILS OPEN, deliberately. The previous title classifier was a hard dependency
 and the pipeline lost its gate when the quota died. Here every failure path --
 CLI missing, not logged in, timeout, malformed output, over the call ceiling --
-returns None, the row still stores with its regex `min_years_exp`, and the poll
-completes. The model never decides whether a job is stored or notified.
+returns None: the row still stores, still shows, and is still notified, exactly
+as if the judge did not exist. Only an explicit false hides a job, and the model
+never decides whether a job is stored.
 
 Failing open is also why a logout went unnoticed for days, so when the judge
 switches itself off for a run it posts one alert to the ops channel
@@ -83,31 +91,51 @@ CANDIDATE_PROFILE = (
     "- Part-time research assistantship"
 )
 
+# The role kinds the candidate wants (chosen 2026-12-10). Anything else is
+# hidden however junior it is.
+WANTED_ROLES = (
+    "software engineering (backend, frontend, full-stack, mobile, platform, "
+    "infrastructure, SRE/DevOps), AI/ML engineering (ML engineer, AI engineer, "
+    "applied scientist, ML research), and data engineering or data science"
+)
+
 # Spelled out because the first version of this prompt marked a "2+ years" role
 # junior_ok=false -- the model read "0-3 years" as "no experience at all" unless
 # the boundary is stated as an explicit rule.
 SYSTEM = (
-    "You screen software job postings for one specific candidate, who has:\n"
+    "You screen job postings for one specific candidate, who has:\n"
     f"{CANDIDATE_PROFILE}\n\n"
-    "Set junior_ok by these rules, in order:\n"
-    f"1. If the posting asks for MORE than {MAX_YEARS_EXP} years of experience anywhere, "
+    f"The candidate wants only these kinds of roles: {WANTED_ROLES}.\n\n"
+    "junior_ok means the posting is worth showing this candidate. Set it by these "
+    "rules, in order:\n"
+    "1. If the role is not one of the wanted kinds, false. Hardware, embedded, "
+    "firmware, systems engineering, security, QA/test, IT/support, technician, "
+    "analyst, product/program/project management, sales, and non-engineering roles "
+    "are false.\n"
+    "2. If the location is outside the United States, false. US locations and remote "
+    "roles within the US are fine.\n"
+    "3. If the posting says it will not sponsor a visa, or requires US citizenship or "
+    "a security clearance, set sponsorship_ok false AND junior_ok false.\n"
+    "4. If the role is an internship or co-op: true only for a Summer 2027 "
+    "internship. One that names another term (Fall, Spring, Winter, a multi-season "
+    "co-op) or an earlier year such as 2026 is false; one that names no term or year "
+    "is true. Rules 5-9 do not apply to internships.\n"
+    f"5. If the posting asks for MORE than {MAX_YEARS_EXP} years of experience anywhere, "
     "false. This includes preferred, nice-to-have, and bonus qualifications, not just "
     "the required ones: \"Preferred: 3+ years\" is false.\n"
-    "2. If the title is senior, staff, principal, lead, architect, director, or a "
-    "management role, false.\n"
-    "3. If a PhD or doctorate is REQUIRED, false -- as is deep specialisation this "
+    "6. If the title is senior, staff, principal, lead, architect, director, a "
+    "management role, or level III or above (\"Engineer III\"), false.\n"
+    "7. If a PhD or doctorate is REQUIRED, false -- as is deep specialisation this "
     "candidate could not have. But \"MS or PhD\", \"advanced degree\", or \"graduate "
     "degree\" is satisfied by the candidate's master's, and \"PhD preferred\" or \"PhD "
     "a plus\" is not a requirement: those are true.\n"
-    "4. If the posting says it will not sponsor a visa, or requires US citizenship or "
-    "a security clearance, set sponsorship_ok false AND junior_ok false.\n"
-    "5. If the location is outside the United States, false. US locations and remote "
-    "roles within the US are fine.\n"
-    "6. If the posting states NO years anywhere, decide whether this "
+    "8. If the posting states NO years anywhere, decide whether this "
     "candidate would plausibly be considered, given the profile above. A master's "
     "degree plus internships and a year of work is a credible early-career "
     "background, so a general software engineering role with no stated bar is true.\n"
-    f"7. Otherwise ({MAX_YEARS_EXP} years or fewer, no blockers), true.\n\n"
+    f"9. Otherwise ({MAX_YEARS_EXP} years or fewer, no blockers), true.\n\n"
+    "Often there is no description. Then judge from the title, company and location "
+    "alone, and do not reject a role only because the description is missing.\n\n"
     "min_years is the lowest number of years the posting requires, or null if it "
     "never states one. Do not infer a number that is not written down.\n\n"
     "sponsorship_ok is false ONLY if the posting explicitly refuses sponsorship or "
@@ -190,7 +218,7 @@ def judge(title, company, location, description):
     """
     global _calls
 
-    if _disabled_reason or not description:
+    if _disabled_reason:
         return None
 
     with _lock:
@@ -203,7 +231,8 @@ def judge(title, company, location, description):
         f"Title: {title}\n"
         f"Company: {company}\n"
         f"Location: {location or 'not stated'}\n\n"
-        f"Job description:\n{description[:MAX_JD_CHARS]}"
+        + (f"Job description:\n{description[:MAX_JD_CHARS]}" if description
+           else "Job description: not available.")
     )
 
     argv = [

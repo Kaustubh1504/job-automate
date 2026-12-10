@@ -112,11 +112,12 @@ def _to_listing(job):
     text = _jd_text(job)
     years = min_years(text)
     # Only these reach the fit judge, so only these carry their JD in memory: a
-    # posting stating more than the bar, or an internship (bucketed by title and
-    # never New Grad), is not worth a call. Sponsorship is left to the model --
-    # it reads phrasings a pattern misses ("we cannot support visa transfers").
-    candidate = ((years is None or years <= MAX_YEARS_EXP)
-                 and "intern" not in job.title.lower())
+    # full-time posting stating more than the bar is not worth a call. An
+    # internship is, whatever years it lists -- the JD is where its term
+    # (Summer 2027 or not) is written. Sponsorship is left to the model -- it
+    # reads phrasings a pattern misses ("we cannot support visa transfers").
+    candidate = ("intern" in job.title.lower()
+                 or years is None or years <= MAX_YEARS_EXP)
     return Listing(
         key=f"{job.ats_type.value}:{job.ats_id}",
         company=job.company,

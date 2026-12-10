@@ -128,6 +128,10 @@ YCSTARTUP_STATE_FILE = STATE_DIR / "state-ycstartup.json"
 NOKIA_STATE_FILE = STATE_DIR / "state-nokia.json"
 
 
+# Not judged: Nokia's channel is deliberately every Nokia posting, and NUworks'
+# co-ops are top priority and would fail the Summer-2027-internship rule.
+UNJUDGED_SOURCES = {"nokia", "nuworks"}
+
 # Each judge() call spawns a `claude -p` process (Node), so this is bounded by
 # the Pi's 4 cores and its RAM, not by the API. ~150 calls at ~8s each finishes
 # in a few minutes, well inside the unit's TimeoutStartSec=3600.
@@ -135,14 +139,17 @@ FIT_WORKERS = int(os.environ.get("JOBFIT_WORKERS", "4"))
 
 
 def judge_fit(listings):
-    """Attach Haiku's 0-3yrs verdict to the listings that carry a JD.
+    """Attach Haiku's relevance verdict (engine/llm_fit.py) to the new listings.
 
-    Only jobhive sets `description`, and only for rows worth a call -- stated
-    years unknown or within the bar, and not an internship (see
-    collectors/jobhive.py). Every failure leaves the verdict as it was; the row
-    still stores.
+    Every source but UNJUDGED_SOURCES is judged, from its title alone where it
+    carries no JD. jobhive is the exception: it sets `description` only on rows
+    worth a call, so a jobhive row without one (a full-time JD stating more than
+    the years bar, see collectors/jobhive.py) is skipped. Every failure leaves
+    the verdict as it was; the row still stores.
     """
-    candidates = [l for l in listings if l.description]
+    candidates = [l for l in listings
+                  if l.source not in UNJUDGED_SOURCES
+                  and (l.description or l.source != "jobhive")]
     if not candidates:
         return listings
 
@@ -242,7 +249,9 @@ def main(sources, state_file, with_stats=False, header=None, color=None, store_a
     # intern digest separately (engine/jobright.py).
     webhook = os.environ.get("DISCORD_INTERN_WEBHOOK_URL")
     if webhook:
-        interns = [l for l in new if l.role_type == "intern" and l.source != "nokia"]
+        # Only an explicit "not relevant" is held back: an unjudged row still pings.
+        interns = [l for l in new if l.role_type == "intern" and l.source != "nokia"
+                   and l.llm_junior_ok is not False]
         try:
             # The jobhive scrape-health line only makes sense on the jobhive run.
             get_notifier("discord")(webhook).send(
