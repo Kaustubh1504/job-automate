@@ -26,6 +26,10 @@ CLI missing, not logged in, timeout, malformed output, over the call ceiling --
 returns None, the row still stores with its regex `min_years_exp`, and the poll
 completes. The model never decides whether a job is stored or notified.
 
+Failing open is also why a logout went unnoticed for days, so when the judge
+switches itself off for a run it posts one alert to the ops channel
+(DISCORD_WEBHOOK_URL).
+
 Env:
     JOBFIT_MAX_CALLS    per-run ceiling on calls (default 400)
     JOBFIT_MODEL        model alias passed to --model (default "haiku")
@@ -39,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.request
 
 from newgrad import MAX_YEARS_EXP
 
@@ -115,6 +120,8 @@ _calls = 0
 _failures = 0
 _disabled_reason = None
 
+NOT_LOGGED_IN = "the claude CLI is not logged in"
+
 
 def _limit():
     try:
@@ -133,9 +140,30 @@ def _timeout():
 def _disable(reason):
     global _disabled_reason
     with _lock:
-        if _disabled_reason is None:
-            _disabled_reason = reason
-            print(f"[jobfit] disabled for this run: {reason}", file=sys.stderr)
+        if _disabled_reason is not None:
+            return
+        _disabled_reason = reason
+    print(f"[jobfit] disabled for this run: {reason}", file=sys.stderr)
+    _alert(reason)
+
+
+def _alert(reason):
+    """One ops-channel ping per run in which verdicts stop."""
+    webhook = os.environ.get("DISCORD_WEBHOOK_URL")
+    if not webhook:
+        return
+    fix = ("Log it back in: `ssh kaustubh.local`, run `claude`, then `/login`."
+           if reason == NOT_LOGGED_IN else "Check the jobhive run on the Pi.")
+    body = json.dumps({"content": f"\u26a0\ufe0f **Claude fit check is off**: {reason}. "
+                                  f"jobhive still saves jobs, just without verdicts. {fix}"})
+    # Discord's edge rejects urllib's default User-Agent, so name the client.
+    request = urllib.request.Request(
+        webhook, data=body.encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "job-automate-jobfit"})
+    try:
+        urllib.request.urlopen(request, timeout=15).close()
+    except Exception as e:
+        print(f"[jobfit] alert failed: {e}", file=sys.stderr)
 
 
 def _note_failure(detail):
@@ -210,6 +238,12 @@ def judge(title, company, location, description):
         return None
     except Exception as e:                                   # pragma: no cover
         _note_failure(f"{title[:40]!r}: {type(e).__name__}: {e}")
+        return None
+
+    # Logged out fails every call the same way: stop now rather than after the
+    # failure streak, and say what it is.
+    if '"api_error":"no_credential"' in (proc.stdout or ""):
+        _disable(NOT_LOGGED_IN)
         return None
 
     if proc.returncode != 0:
