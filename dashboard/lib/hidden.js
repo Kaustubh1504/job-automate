@@ -8,9 +8,22 @@ import { supabase } from './supabase';
 const flat = (s) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const esc = (s) => s.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Companies hidden automatically on their own record (engine/heal.py learn()).
+export async function learnedCompanies() {
+  const { data } = await supabase.from('settings').select('value').eq('key', 'learned_companies').maybeSingle();
+  try {
+    return JSON.parse(data.value).companies;
+  } catch {
+    return []; // nothing learned yet
+  }
+}
+
 // Resolves to { data: (row) => boolean, error }.
 export async function hiddenRule() {
-  const { data, error } = await supabase.from('keywords').select('term,kind');
+  const [{ data, error }, learned] = await Promise.all([
+    supabase.from('keywords').select('term,kind'),
+    learnedCompanies().then((names) => new Set(names)),
+  ]);
   const terms = (kind) => (data || []).filter((k) => k.kind === kind).map((k) => k.term);
   const exclude = terms('exclude').map((t) => new RegExp(`\\b${esc(t)}\\b`));
   const include = terms('include').map((t) => new RegExp(`\\b${esc(t)}`));
@@ -22,7 +35,7 @@ export async function hiddenRule() {
     if (sources.includes(r.site || r.source)) return true;
     // Start of the name, ignoring spaces and case: "Anduril" also covers
     // "Anduril Industries" and the ATS slug "andurilindustries".
-    if (companies.some((c) => flat(r.company).startsWith(c))) return true;
+    if (learned.has(flat(r.company)) || companies.some((c) => flat(r.company).startsWith(c))) return true;
     const title = (r.title || '').toLowerCase().replace(/_/g, ' ');
     if (exclude.some((x) => x.test(title))) return true;
     // JobSpy's search is loose, so its rows (the ones with `site`) must also

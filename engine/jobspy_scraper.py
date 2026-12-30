@@ -23,17 +23,14 @@ Env:  SUPABASE_URL, SUPABASE_KEY (store; optional -- without them it only prints
 
 import math
 import os
-import random
 import re
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import requests
-from bs4 import BeautifulSoup
 from dotenv import find_dotenv, load_dotenv
 from jobspy import scrape_jobs
 
@@ -44,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import notifiers  # noqa: E402,F401  (importing registers every provider)
 from notifiers.base import get_notifier  # noqa: E402
 import config_store  # noqa: E402  (engine/ -- centralized title-exclude keywords)
+import jd  # noqa: E402
 import llm_fit  # noqa: E402  (engine/ -- Claude's relevance verdict)
 
 # Per-group scrape settings (each runs as its own jobspy call, per search).
@@ -66,12 +64,6 @@ GROUPS = [LINKEDIN, INDEED]
 INTERN_RE = re.compile(
     r"\b(intern(ship)?|co-?op|residency|apprentice(ship)?|fellowship|trainee)\b", re.I)
 
-
-def _proxies():
-    """JOBSPY_PROXIES (comma-separated user:pass@host:port) -> list, or None.
-    Unset means LinkedIn is scraped directly -- no behavior change."""
-    raw = os.environ.get("JOBSPY_PROXIES", "").strip()
-    return [p.strip() for p in raw.split(",") if p.strip()] or None
 
 # (role_type, indeed/linkedin search_term, google_search_term). Two searches:
 # intern and new-grad SWE in the US.
@@ -145,13 +137,13 @@ def _scrape(sites, term, google_term, results_wanted, hours_old, proxies):
 def scrape():
     """Return ({id: row}, {id: description}) for all scraped jobs, deduped by
     jobspy's job id. Descriptions are for the judge only, never stored; the
-    search results carry them for Indeed but not LinkedIn (see _linkedin_jd).
+    search results carry them for Indeed but not LinkedIn (see jd.py).
 
     Each GROUP runs as a separate jobspy call (per search) because jobspy applies
     one proxies=/results_wanted=/hours_old= per call: LinkedIn goes through
     JOBSPY_PROXIES with a deep+wide pull, Indeed direct and lean."""
     by_id, descriptions = {}, {}
-    proxies = _proxies()
+    proxies = jd.proxies()
     off = config_store.hide_list()   # switched off on the dashboard's /config page
     for role_type, term, google_term in SEARCHES:
         for g in GROUPS:
@@ -251,33 +243,6 @@ def save(rows):
     resp.raise_for_status()
 
 
-def _linkedin_jd(job_id):
-    """The posting's text from LinkedIn's public job page, or None.
-
-    The search results have no description, and without one the judge can't see
-    "US citizens only" or "5+ years". LinkedIn 429s often even through the
-    rotating proxy, so a few spaced retries."""
-    url = ("https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/"
-           + job_id.removeprefix("li-"))
-    for attempt in range(5):
-        if attempt:
-            time.sleep(attempt * 2 + random.random())
-        proxy = random.choice(_proxies() or [None])
-        if proxy and "://" not in proxy:
-            proxy = f"http://{proxy}"
-        try:
-            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10,
-                             proxies={"http": proxy, "https": proxy} if proxy else None)
-        except requests.RequestException:
-            continue
-        if r.status_code == 404:
-            return None
-        if r.ok:
-            jd = BeautifulSoup(r.text, "html.parser").select_one(".show-more-less-html__markup")
-            return jd.get_text("\n", strip=True) if jd else None
-    return None
-
-
 def judge_new(rows, known_ids, descriptions):
     """Claude's relevance verdict (engine/llm_fit.py) on the rows never stored
     before, read from the job description where we can get one, else from
@@ -288,10 +253,8 @@ def judge_new(rows, known_ids, descriptions):
         return []
 
     def judge(r):
-        jd = descriptions.get(r["id"])
-        if not jd and r["site"] == "linkedin":
-            jd = _linkedin_jd(r["id"])
-        return bool(jd), llm_fit.judge(r["title"], r["company"], r["location"], jd)
+        text = descriptions.get(r["id"]) or jd.fetch(r["apply_url"])
+        return bool(text), llm_fit.judge(r["title"], r["company"], r["location"], text)
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(judge, new))
@@ -299,7 +262,7 @@ def judge_new(rows, known_ids, descriptions):
         r["llm_junior_ok"] = v["junior_ok"] if v else None
         r["llm_reason"] = v["reason"] if v else None
     print(f"[jobfit] {sum(1 for _, v in results if v)}/{len(new)} judged, "
-          f"{sum(jd for jd, _ in results)} with a description", file=sys.stderr)
+          f"{sum(had for had, _ in results)} with a description", file=sys.stderr)
     return new
 
 

@@ -86,10 +86,13 @@ def _poll_one(src, token, src_state):
 
 
 def poll_all(sources, state_file, token):
-    """Poll every source once. Returns (new, live):
+    """Poll every source once. Returns (new, live, commit):
       new  -- flat aggregated list of newly-live Listings (for announcing)
       live -- flat aggregated list of every currently-live Listing (for persisting
               the full active set), deduped within this run.
+      commit -- call once `new` is safely stored. Until then the roles aren't
+              marked as seen, so a run that dies or can't store them finds them
+              again next time instead of losing them.
 
     sources:    list of {"name", "url", "parser", "role_type"(optional)}
     state_file: pathlib.Path to the shared per-source JSON state store
@@ -123,5 +126,4 @@ def poll_all(sources, state_file, token):
             live_seen.add(key)
             live_all.append(l)
     state["_seen"] = sorted(seen)
-    _save(state_file, state)
-    return aggregated, live_all
+    return aggregated, live_all, lambda: _save(state_file, state)

@@ -36,9 +36,9 @@ returns None: the row still stores, still shows, and is still notified, exactly
 as if the judge did not exist. Only an explicit false hides a job, and the model
 never decides whether a job is stored.
 
-Failing open is also why a logout went unnoticed for days, so when the judge
-switches itself off for a run it posts one alert to the ops channel
-(DISCORD_WEBHOOK_URL).
+Failing open is also why a logout went unnoticed for days. heal.py re-judges
+what was missed, and the dashboard's daily health check (app/api/health) posts
+to Discord while verdicts are missing.
 
 Env:
     JOBFIT_MAX_CALLS    per-run ceiling on calls (default 400)
@@ -53,7 +53,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import urllib.request
 
 from newgrad import MAX_YEARS_EXP
 
@@ -77,9 +76,10 @@ SCHEMA = json.dumps({
         "junior_ok": {"type": "boolean"},
         "min_years": {"type": ["integer", "null"]},
         "sponsorship_ok": {"type": "boolean"},
+        "reposter": {"type": "boolean"},
         "reason": {"type": "string"},
     },
-    "required": ["junior_ok", "min_years", "sponsorship_ok", "reason"],
+    "required": ["junior_ok", "min_years", "sponsorship_ok", "reposter", "reason"],
     "additionalProperties": False,
 }, sort_keys=True)
 
@@ -145,6 +145,11 @@ SYSTEM = (
     "never states one. Do not infer a number that is not written down.\n\n"
     "sponsorship_ok is false ONLY if the posting explicitly refuses sponsorship or "
     "requires citizenship; silence means true.\n\n"
+    "reposter is true if the company posting is not the employer: a job board, "
+    "aggregator, recruiter, staffing agency or talent marketplace advertising "
+    "someone else's role (\"our client\", \"on behalf of a partner company\"). A "
+    "consulting or IT services firm hiring its own staff is not a reposter. If "
+    "unsure, false.\n\n"
     "Judge only what the posting says. reason must be at most 100 characters.\n"
 )
 
@@ -152,6 +157,10 @@ _lock = threading.RLock()
 _calls = 0
 _failures = 0
 _disabled_reason = None
+
+# How a stored llm_reason starts for these two; heal.learn() counts them.
+NO_SPONSOR = "No sponsorship:"
+REPOSTER = "Reposter:"
 
 NOT_LOGGED_IN = "the claude CLI is not logged in"
 
@@ -177,26 +186,6 @@ def _disable(reason):
             return
         _disabled_reason = reason
     print(f"[jobfit] disabled for this run: {reason}", file=sys.stderr)
-    _alert(reason)
-
-
-def _alert(reason):
-    """One ops-channel ping per run in which verdicts stop."""
-    webhook = os.environ.get("DISCORD_WEBHOOK_URL")
-    if not webhook:
-        return
-    fix = ("Log it back in: `ssh kaustubh.local`, run `claude`, then `/login`."
-           if reason == NOT_LOGGED_IN else "Check the jobhive run on the Pi.")
-    body = json.dumps({"content": f"\u26a0\ufe0f **Claude fit check is off**: {reason}. "
-                                  f"jobhive still saves jobs, just without verdicts. {fix}"})
-    # Discord's edge rejects urllib's default User-Agent, so name the client.
-    request = urllib.request.Request(
-        webhook, data=body.encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "job-automate-jobfit"})
-    try:
-        urllib.request.urlopen(request, timeout=15).close()
-    except Exception as e:
-        print(f"[jobfit] alert failed: {e}", file=sys.stderr)
 
 
 def _note_failure(detail):
@@ -316,8 +305,10 @@ def judge(title, company, location, description):
     junior_ok = bool(fit["junior_ok"])
     if sponsorship_ok is False:
         junior_ok = False
-        if "sponsor" not in reason.lower() and "citizen" not in reason.lower():
-            reason = f"No sponsorship: {reason}"
+        reason = f"{NO_SPONSOR} {reason}"
+    elif fit.get("reposter"):
+        junior_ok = False
+        reason = f"{REPOSTER} {reason}"
     return {
         "junior_ok": junior_ok,
         "min_years": years if isinstance(years, int) else None,

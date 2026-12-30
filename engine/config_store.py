@@ -112,14 +112,34 @@ def wanted(title, include=None, exclude=None):
 
 def hide_list():
     """Everything switched off on the dashboard's /config page, by kind:
-    {"exclude": title words, "company": names, "source": source names}."""
-    out = {"exclude": keywords()[1], "company": [], "source": []}
+    {"exclude": title words, "company": names, "source": source names}, plus
+    "learned": companies hidden automatically (heal.py)."""
+    out = {"exclude": keywords()[1], "company": [], "source": [],
+           "learned": set(learned().get("companies", []))}
     try:
         for r in _rest("keywords", {"select": "term,kind", "kind": "in.(company,source)"}):
             out[r["kind"]].append(r["term"])
     except Exception as e:
         print(f"[config] hidden companies/sources unavailable: {e}", file=sys.stderr)
     return out
+
+
+LEARNED_KEY = "learned_companies"
+
+
+def learned():
+    """{"date", "companies"}: what heal.learn() last decided to hide, or {}."""
+    try:
+        rows = _rest("settings", {"select": "value", "key": f"eq.{LEARNED_KEY}"})
+        return json.loads(rows[0]["value"]) if rows else {}
+    except Exception as e:
+        print(f"[config] learned companies unavailable: {e}", file=sys.stderr)
+        return {}
+
+
+def flat(s):
+    """A name reduced to letters and digits, so spellings compare equal."""
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
 def hidden(title, company, source, off):
@@ -129,9 +149,9 @@ def hidden(title, company, source, off):
 
     A company matches on the start of its name, ignoring spaces and case, so
     "Anduril" also covers "Anduril Industries" and the slug "andurilindustries"."""
-    flat = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
     name = flat(company)
     return (source in off["source"]
+            or name in off["learned"]
             or any(name.startswith(flat(c)) for c in off["company"] if flat(c))
             or excluded(title, off["exclude"]))
 

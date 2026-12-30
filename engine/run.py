@@ -35,6 +35,7 @@ from notifiers.base import get_notifier  # noqa: E402
 from poller import poll_all  # noqa: E402
 from canonical import canonicalize  # noqa: E402
 from classify import is_priority  # noqa: E402
+import heal  # noqa: E402
 import jd  # noqa: E402
 import llm_fit  # noqa: E402
 from newgrad import is_newgrad  # noqa: E402
@@ -146,15 +147,12 @@ def judge_fit(listings):
     its link (jd.py), or its title alone where that can't be read. jobhive
     already has the JD: it sets `description` only on rows worth a call, so a
     jobhive row without one (a full-time JD stating more than the years bar, see
-    collectors/jobhive.py) is skipped. Every failure leaves the verdict as it
-    was; the row still stores.
+    collectors/jobhive.py) is ruled out without a call. Every failure leaves
+    the verdict as it was; the row still stores, and heal.py retries it.
     """
     candidates = [l for l in listings
                   if l.source not in UNJUDGED_SOURCES
                   and (l.description or l.source != "jobhive")]
-    if not candidates:
-        return listings
-
     verdicts = {}
     with ThreadPoolExecutor(max_workers=FIT_WORKERS) as pool:
         futures = {
@@ -179,6 +177,8 @@ def judge_fit(listings):
     out = []
     for l in listings:
         fit = verdicts.get(l.key)
+        if not fit and l.source == "jobhive" and l.description is None and l.min_years_exp:
+            fit = {"junior_ok": False, "reason": f"Asks for {l.min_years_exp}+ years"}
         # Drop the JD either way: it must never reach the store. Where there is
         # no verdict, keep whatever the listing already carried rather than
         # blanking a value some other stage set.
@@ -200,7 +200,7 @@ def main(sources, state_file, with_stats=False, header=None, color=None, store_a
     # a company or title word is dropped here, before judging/storing/notifying.
     off = config_store.hide_list()
     sources = [s for s in sources if s["name"] not in off["source"]]
-    new, live = poll_all(sources, state_file, token)
+    new, live, commit = poll_all(sources, state_file, token)
     shown = lambda l: not config_store.hidden(l.title, l.company, l.source, off)
     new = [l for l in new if shown(l)]
     live = [l for l in live if shown(l)]
@@ -248,7 +248,10 @@ def main(sources, state_file, with_stats=False, header=None, color=None, store_a
                 store.save(seen_live, batch_id=None)
             store.save(new, batch_id=batch_id, fit=True)
         except Exception as e:
+            # Not committed and not announced: the next run finds them again.
             print(f"supabase store failed: {e}", file=sys.stderr)
+            return
+    commit()
 
     # Discord: each bucket has its OWN webhook/channel, so the channel itself
     # tells you which bucket a ping is from -- no need to mix role types into one
@@ -334,3 +337,4 @@ if __name__ == "__main__":
         # dashboard complete. jobhive/nuworks/ycstartup stay new-only (jobhive's
         # live set is huge; the others are low-volume).
         main(SOURCES, STATE_FILE, store_all=True)
+        heal.run()

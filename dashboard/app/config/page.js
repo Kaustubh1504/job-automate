@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
+import { learnedCompanies } from '../../lib/hidden';
 
 const ATS = [
   'greenhouse', 'lever', 'ashby', 'smartrecruiters', 'workday', 'workable', 'rippling',
@@ -227,6 +228,8 @@ const SOURCES = [
 function Keywords() {
   const [rows, setRows] = useState([]);
   const [error, setError] = useState(null);
+  const [learned, setLearned] = useState([]);
+  useEffect(() => { learnedCompanies().then(setLearned); }, []);
   const load = useCallback(async () => {
     const { data } = await supabase.from('keywords').select('*').order('term');
     setRows(data || []);
@@ -261,6 +264,11 @@ function Keywords() {
       </div>
       <div className="mb-6">
         <KeywordList label="Hidden companies" placeholder="company, or the start of its name" items={rows.filter((r) => r.kind === 'company')} onAdd={(t) => add('company', t)} onRemove={remove} />
+        {learned.length > 0 && (
+          <p className="mt-3 text-sm text-gray-500">
+            Also hidden automatically, for repeatedly refusing sponsorship or reposting other companies&apos; jobs (add one to Priority to keep it): {learned.join(', ')}
+          </p>
+        )}
       </div>
       <div className="grid gap-6 md:grid-cols-2">
         <KeywordList label="Title include" items={rows.filter((r) => r.kind === 'include')} onAdd={(t) => add('include', t)} onRemove={remove} />

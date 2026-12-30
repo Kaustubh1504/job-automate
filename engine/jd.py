@@ -1,5 +1,5 @@
 """The job description behind an apply link, for sources that only list titles
-(Built In, the GitHub lists). Read for the fit judge (llm_fit.py), never stored.
+(LinkedIn, Built In, the GitHub lists). Read for the fit judge (llm_fit.py), never stored.
 
 One reader for every site rather than one per ATS: nearly all job pages embed a
 schema.org JobPosting block for Google Jobs, and the rest mostly render the
@@ -8,6 +8,10 @@ returns None and the role is judged from its title, as before."""
 
 import html
 import json
+import os
+import random
+import re
+import time
 
 from bs4 import BeautifulSoup
 from curl_cffi import requests
@@ -29,8 +33,40 @@ def _posting(node):
     return _posting(node.get("@graph"))
 
 
+def proxies():
+    """JOBSPY_PROXIES (comma-separated user:pass@host:port) -> list, or None.
+    Unset means LinkedIn is read directly."""
+    raw = os.environ.get("JOBSPY_PROXIES", "").strip()
+    return [p.strip() for p in raw.split(",") if p.strip()] or None
+
+
+def _linkedin(job_id):
+    """LinkedIn's public job page. It 429s often even through the rotating
+    proxy, so a few spaced retries."""
+    url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{job_id}"
+    for attempt in range(5):
+        if attempt:
+            time.sleep(attempt * 2 + random.random())
+        proxy = random.choice(proxies() or [None])
+        try:
+            page = requests.get(url, impersonate="chrome", timeout=10, proxy=proxy)
+        except requests.RequestsError:
+            continue
+        if page.status_code == 404:
+            return None
+        if page.ok:
+            text = BeautifulSoup(page.text, "html.parser").select_one(".show-more-less-html__markup")
+            return text.get_text("\n", strip=True) if text else None
+    return None
+
+
 def fetch(url):
     """The posting's text, or None."""
+    if not url:
+        return None
+    linkedin = re.search(r"linkedin\.com/jobs/view/(\d+)", url)
+    if linkedin:
+        return _linkedin(linkedin[1])
     text, landed = _read(url)
     # Some lists link the application form; the posting is the page above it.
     if not text and landed.endswith("/apply"):
