@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { supabase } from '../../lib/supabase';
 import { notifyFlag27 } from '../../lib/flag27';
+import { scope, setMark, withMarks } from '../../lib/marks';
+import { useViewer } from '../Viewer';
 import { groupByDay, formatDay, effectiveTs } from '../../lib/batches';
 
 // Shared jobright view, reused by the /jobright route and the "Jobright Interns"
@@ -36,13 +38,13 @@ export default function JobrightView() {
   const batchId = useSearchParams().get('batch');
   const pathname = usePathname();
 
+  const viewer = useViewer();
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    let q = supabase
+    let q = scope(supabase
       .from('jobright_jobs')
-      .select('*')
-      .not('dismissed', 'is', true) // hide soft-deleted rows (false or null shown)
+      .select('*'), viewer) // hide soft-deleted rows (false or null shown)
       .order('first_seen', { ascending: false })
       .limit(2000);
     if (sinceHours) {
@@ -51,11 +53,11 @@ export default function JobrightView() {
       q = q.or(`posted_at.gte.${since},and(posted_at.is.null,first_seen.gte.${since})`);
     }
     if (hideUnsure) q = q.eq('h1b_sponsored', 'Yes');
-    const { data, error } = await q;
+    const { data, error } = await withMarks(q, 'jobright_jobs', viewer);
     if (error) setError(error.message);
     setJobs(data || []);
     setLoading(false);
-  }, [sinceHours, hideUnsure]);
+  }, [sinceHours, hideUnsure, viewer]);
 
   useEffect(() => {
     load();
@@ -64,7 +66,7 @@ export default function JobrightView() {
   async function toggle(job, field) {
     const value = !job[field];
     setJobs((js) => js.map((j) => (j.id === job.id ? { ...j, [field]: value } : j)));
-    const { error } = await supabase.from('jobright_jobs').update({ [field]: value }).eq('id', job.id);
+    const { error } = await setMark('jobright_jobs', job.id, field, value, viewer);
     if (error) {
       setError(error.message);
       load();
@@ -77,7 +79,7 @@ export default function JobrightView() {
   // everything) can't resurrect it. Upserts leave `dismissed` untouched.
   async function remove(job) {
     setJobs((js) => js.filter((j) => j.id !== job.id));
-    const { error } = await supabase.from('jobright_jobs').update({ dismissed: true }).eq('id', job.id);
+    const { error } = await setMark('jobright_jobs', job.id, 'dismissed', true, viewer);
     if (error) {
       setError(error.message);
       load();

@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { supabase } from '../../lib/supabase';
 import { notifyFlag27 } from '../../lib/flag27';
+import { scope, setMark, withMarks } from '../../lib/marks';
+import { useViewer } from '../Viewer';
+import { hiddenRule } from '../../lib/hidden';
 import { groupByDay, formatDay, effectiveTs } from '../../lib/batches';
 
 // JobSpy keyword-search results (LinkedIn/Indeed/ZipRecruiter/Google). Own table,
@@ -55,13 +58,13 @@ export default function JobspyView() {
   const batchId = useSearchParams().get('batch');
   const pathname = usePathname();
 
+  const viewer = useViewer();
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    let q = supabase
+    let q = scope(supabase
       .from('jobspy_jobs')
-      .select('*')
-      .not('dismissed', 'is', true) // hide soft-deleted rows (false or null shown)
+      .select('*'), viewer) // hide soft-deleted rows (false or null shown)
       .order('first_seen', { ascending: false })
       .limit(2000);
     if (sinceHours) {
@@ -69,11 +72,11 @@ export default function JobspyView() {
       // posted within the window; fall back to first_seen when posted_at is null
       q = q.or(`posted_at.gte.${since},and(posted_at.is.null,first_seen.gte.${since})`);
     }
-    const { data, error } = await q;
-    if (error) setError(error.message);
-    setJobs(data || []);
+    const [{ data, error }, rule] = await Promise.all([withMarks(q, 'jobspy_jobs', viewer), hiddenRule()]);
+    if (error || rule.error) setError((error || rule.error).message);
+    setJobs((data || []).filter((j) => !rule.data(j)));
     setLoading(false);
-  }, [sinceHours]);
+  }, [sinceHours, viewer]);
 
   useEffect(() => {
     load();
@@ -82,7 +85,7 @@ export default function JobspyView() {
   async function toggle(job, field) {
     const value = !job[field];
     setJobs((js) => js.map((j) => (j.id === job.id ? { ...j, [field]: value } : j)));
-    const { error } = await supabase.from('jobspy_jobs').update({ [field]: value }).eq('id', job.id);
+    const { error } = await setMark('jobspy_jobs', job.id, field, value, viewer);
     if (error) {
       setError(error.message);
       load();
@@ -93,7 +96,7 @@ export default function JobspyView() {
   // can't resurrect it. Upserts leave `dismissed` untouched.
   async function remove(job) {
     setJobs((js) => js.filter((j) => j.id !== job.id));
-    const { error } = await supabase.from('jobspy_jobs').update({ dismissed: true }).eq('id', job.id);
+    const { error } = await setMark('jobspy_jobs', job.id, 'dismissed', true, viewer);
     if (error) {
       setError(error.message);
       load();

@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { supabase } from '../../lib/supabase';
 import { notifyFlag27 } from '../../lib/flag27';
+import { scope, setMark, withMarks } from '../../lib/marks';
+import { useViewer } from '../Viewer';
 import { groupByDay, formatDay, effectiveTs } from '../../lib/batches';
 
 // Handshake has its own table (handshake_jobs) with an H1B/OPT sponsorship
@@ -34,13 +36,13 @@ export default function HandshakeView() {
   const batchId = useSearchParams().get('batch');
   const pathname = usePathname();
 
+  const viewer = useViewer();
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    let q = supabase
+    let q = scope(supabase
       .from('handshake_jobs')
-      .select('*')
-      .not('dismissed', 'is', true)
+      .select('*'), viewer)
       .order('first_seen', { ascending: false })
       .limit(2000);
     if (sinceHours) {
@@ -49,11 +51,11 @@ export default function HandshakeView() {
       q = q.or(`posted_at.gte.${since},and(posted_at.is.null,first_seen.gte.${since})`);
     }
     if (sponsorOnly) q = q.eq('sponsors_h1b', true);
-    const { data, error } = await q;
+    const { data, error } = await withMarks(q, 'handshake_jobs', viewer);
     if (error) setError(error.message);
     setJobs(data || []);
     setLoading(false);
-  }, [sinceHours, sponsorOnly]);
+  }, [sinceHours, sponsorOnly, viewer]);
 
   useEffect(() => {
     load();
@@ -62,7 +64,7 @@ export default function HandshakeView() {
   async function toggle(job, field) {
     const value = !job[field];
     setJobs((js) => js.map((j) => (j.id === job.id ? { ...j, [field]: value } : j)));
-    const { error } = await supabase.from('handshake_jobs').update({ [field]: value }).eq('id', job.id);
+    const { error } = await setMark('handshake_jobs', job.id, field, value, viewer);
     if (error) {
       setError(error.message);
       load();
@@ -73,7 +75,7 @@ export default function HandshakeView() {
 
   async function remove(job) {
     setJobs((js) => js.filter((j) => j.id !== job.id));
-    const { error } = await supabase.from('handshake_jobs').update({ dismissed: true }).eq('id', job.id);
+    const { error } = await setMark('handshake_jobs', job.id, 'dismissed', true, viewer);
     if (error) {
       setError(error.message);
       load();

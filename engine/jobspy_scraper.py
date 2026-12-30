@@ -23,14 +23,17 @@ Env:  SUPABASE_URL, SUPABASE_KEY (store; optional -- without them it only prints
 
 import math
 import os
+import random
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import requests
+from bs4 import BeautifulSoup
 from dotenv import find_dotenv, load_dotenv
 from jobspy import scrape_jobs
 
@@ -140,17 +143,21 @@ def _scrape(sites, term, google_term, results_wanted, hours_old, proxies):
 
 
 def scrape():
-    """Return {id: row} for all scraped jobs, deduped by jobspy's job id.
+    """Return ({id: row}, {id: description}) for all scraped jobs, deduped by
+    jobspy's job id. Descriptions are for the judge only, never stored; the
+    search results carry them for Indeed but not LinkedIn (see _linkedin_jd).
 
     Each GROUP runs as a separate jobspy call (per search) because jobspy applies
     one proxies=/results_wanted=/hours_old= per call: LinkedIn goes through
     JOBSPY_PROXIES with a deep+wide pull, Indeed direct and lean."""
-    by_id = {}
+    by_id, descriptions = {}, {}
     proxies = _proxies()
-    _, exclude = config_store.keywords()   # centralized title-exclude (PhD, senior, ...)
+    off = config_store.hide_list()   # switched off on the dashboard's /config page
     for role_type, term, google_term in SEARCHES:
         for g in GROUPS:
-            sites = g["sites"]
+            sites = [s for s in g["sites"] if s not in off["source"]]
+            if not sites:
+                continue
             px = proxies if g["proxied"] else None
             try:
                 df = _scrape(sites, term, google_term, g["results_wanted"], g["hours_old"], px)
@@ -162,7 +169,7 @@ def scrape():
                 d = r.to_dict()
                 if not d.get("id"):
                     continue
-                if config_store.excluded(d.get("title"), exclude):  # central title-exclude
+                if config_store.hidden(_clean(d.get("title")), _clean(d.get("company")), d.get("site"), off):
                     continue
                 # The intern search is fuzzy (generic "Software Engineer" rows,
                 # even nurses); keep only intern-style titles so role_type=intern
@@ -170,10 +177,11 @@ def scrape():
                 if role_type == "intern" and not INTERN_RE.search(d.get("title") or ""):
                     continue
                 by_id.setdefault(d["id"], _row(role_type, d))  # first role wins on overlap
+                descriptions[d["id"]] = _clean(d.get("description"))
                 n += 1
             per_site = df["site"].value_counts().to_dict() if len(df) else {}
             print(f"[jobspy] {role_type} {sites}: {n} rows ({per_site})", file=sys.stderr)
-    return by_id
+    return by_id, descriptions
 
 
 def _dedup_key(row):
@@ -243,25 +251,60 @@ def save(rows):
     resp.raise_for_status()
 
 
-def judge_new(rows, known_ids):
+def _linkedin_jd(job_id):
+    """The posting's text from LinkedIn's public job page, or None.
+
+    The search results have no description, and without one the judge can't see
+    "US citizens only" or "5+ years". LinkedIn 429s often even through the
+    rotating proxy, so a few spaced retries."""
+    url = ("https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/"
+           + job_id.removeprefix("li-"))
+    for attempt in range(5):
+        if attempt:
+            time.sleep(attempt * 2 + random.random())
+        proxy = random.choice(_proxies() or [None])
+        if proxy and "://" not in proxy:
+            proxy = f"http://{proxy}"
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10,
+                             proxies={"http": proxy, "https": proxy} if proxy else None)
+        except requests.RequestException:
+            continue
+        if r.status_code == 404:
+            return None
+        if r.ok:
+            jd = BeautifulSoup(r.text, "html.parser").select_one(".show-more-less-html__markup")
+            return jd.get_text("\n", strip=True) if jd else None
+    return None
+
+
+def judge_new(rows, known_ids, descriptions):
     """Claude's relevance verdict (engine/llm_fit.py) on the rows never stored
-    before, judged from title/company/location. Returns those rows, carrying
-    llm_junior_ok / llm_reason (None where the judge failed)."""
+    before, read from the job description where we can get one, else from
+    title/company/location. Returns those rows, carrying llm_junior_ok /
+    llm_reason (None where the judge failed)."""
     new = [r for r in rows if r["id"] not in known_ids]
     if not new:
         return []
+
+    def judge(r):
+        jd = descriptions.get(r["id"])
+        if not jd and r["site"] == "linkedin":
+            jd = _linkedin_jd(r["id"])
+        return bool(jd), llm_fit.judge(r["title"], r["company"], r["location"], jd)
+
     with ThreadPoolExecutor(max_workers=4) as pool:
-        verdicts = list(pool.map(
-            lambda r: llm_fit.judge(r["title"], r["company"], r["location"], None), new))
-    for r, v in zip(new, verdicts):
+        results = list(pool.map(judge, new))
+    for r, (_, v) in zip(new, results):
         r["llm_junior_ok"] = v["junior_ok"] if v else None
         r["llm_reason"] = v["reason"] if v else None
-    print(f"[jobfit] {sum(1 for v in verdicts if v)}/{len(new)} judged", file=sys.stderr)
+    print(f"[jobfit] {sum(1 for _, v in results if v)}/{len(new)} judged, "
+          f"{sum(jd for jd, _ in results)} with a description", file=sys.stderr)
     return new
 
 
 def main():
-    found = scrape()
+    found, descriptions = scrape()
     existing = _existing_ids()           # (id->batch, seen dedup keys) or None
     rows = list(found.values())
     print(f"[jobspy] {len(rows)} jobs scraped across {sum(len(g['sites']) for g in GROUPS)} boards")
@@ -277,7 +320,7 @@ def main():
     # is unknown, rather than paying for all ~500. They save separately, because
     # a bulk upsert needs uniform keys and the re-seen rows must not send llm_*
     # (merge-duplicates would blank the verdicts earlier runs wrote).
-    new_rows = judge_new(rows, existing[0]) if existing is not None else []
+    new_rows = judge_new(rows, existing[0], descriptions) if existing is not None else []
     new_ids = {r["id"] for r in new_rows}
     try:
         save([r for r in rows if r["id"] not in new_ids])

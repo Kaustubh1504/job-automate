@@ -16,7 +16,7 @@ EnvironmentFile=/home/rpi/job-automate/.env
 # (before jobspy) to turn it on again. jobspy scrapes several boards and is
 # slow, hence the larger timeout below.
 ExecStart=/home/rpi/job-automate/.venv/bin/python /home/rpi/job-automate/engine/jobspy_scraper.py
-TimeoutStartSec=900
+TimeoutStartSec=3600
 
 # No [Install]: triggered by job-automate-jobright.timer (and runnable on demand
 # with `systemctl start job-automate-jobright.service`). jobright.py stays

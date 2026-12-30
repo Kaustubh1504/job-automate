@@ -215,9 +215,18 @@ function Targets() {
   );
 }
 
-// ---- Keywords ---------------------------------------------------------------
+// ---- Keywords, hidden companies, sources ------------------------------------
+// Everything here is the `keywords` table, and applies everywhere: scrapers,
+// Discord and every job page (lib/hidden.js, engine/config_store.py hidden()).
+const SOURCES = [
+  'linkedin', 'indeed', 'jobhive', 'simplify-intern', 'simplify-newgrad', 'vansh-2027-intern',
+  'vansh-newgrad', 'speedyapply-intern', 'builtin-engineering', 'builtin-aiml', 'nuworks',
+  'ycstartup', 'nokia',
+];
+
 function Keywords() {
   const [rows, setRows] = useState([]);
+  const [error, setError] = useState(null);
   const load = useCallback(async () => {
     const { data } = await supabase.from('keywords').select('*').order('term');
     setRows(data || []);
@@ -226,31 +235,48 @@ function Keywords() {
 
   async function add(kind, term) {
     if (!term.trim()) return;
-    await supabase.from('keywords').upsert({ term: term.trim(), kind }, { onConflict: 'term,kind' });
+    const { error } = await supabase.from('keywords').upsert({ term: term.trim(), kind }, { onConflict: 'term,kind' });
+    setError(error?.message);
     load();
   }
   async function remove(r) {
-    await supabase.from('keywords').delete().eq('id', r.id);
+    const { error } = await supabase.from('keywords').delete().eq('id', r.id);
+    setError(error?.message);
     load();
   }
 
   return (
-    <Section title="Keywords" hint="Title filter for scraped roles. Keep a role if it matches any include term and no exclude term.">
+    <Section title="Filters" hint="Applies everywhere: scrapers, Discord and every job page, including jobs already saved.">
+      {error && <p className="mb-3 text-sm text-red-600">Not saved: {error}</p>}
+      <h3 className="mb-2 font-medium">Sources (click to turn off or on)</h3>
+      <div className="mb-6 flex flex-wrap gap-2">
+        {SOURCES.map((s) => {
+          const off = rows.find((r) => r.kind === 'source' && r.term === s);
+          return (
+            <button key={s} onClick={() => (off ? remove(off) : add('source', s))} className={`rounded px-2 py-0.5 text-sm ${off ? 'bg-gray-100 text-gray-400 line-through' : 'bg-green-100 text-green-700'}`}>
+              {s}
+            </button>
+          );
+        })}
+      </div>
+      <div className="mb-6">
+        <KeywordList label="Hidden companies" placeholder="company, or the start of its name" items={rows.filter((r) => r.kind === 'company')} onAdd={(t) => add('company', t)} onRemove={remove} />
+      </div>
       <div className="grid gap-6 md:grid-cols-2">
-        <KeywordList label="Include" items={rows.filter((r) => r.kind === 'include')} onAdd={(t) => add('include', t)} onRemove={remove} />
-        <KeywordList label="Exclude" items={rows.filter((r) => r.kind === 'exclude')} onAdd={(t) => add('exclude', t)} onRemove={remove} />
+        <KeywordList label="Title include" items={rows.filter((r) => r.kind === 'include')} onAdd={(t) => add('include', t)} onRemove={remove} />
+        <KeywordList label="Title exclude" items={rows.filter((r) => r.kind === 'exclude')} onAdd={(t) => add('exclude', t)} onRemove={remove} />
       </div>
     </Section>
   );
 }
 
-function KeywordList({ label, items, onAdd, onRemove }) {
+function KeywordList({ label, placeholder, items, onAdd, onRemove }) {
   const [term, setTerm] = useState('');
   return (
     <div>
       <h3 className="mb-2 font-medium">{label}</h3>
       <form onSubmit={(e) => { e.preventDefault(); onAdd(term); setTerm(''); }} className="mb-2 flex gap-2">
-        <input className="flex-1 rounded border px-2 py-1" placeholder={`add ${label.toLowerCase()} term`} value={term} onChange={(e) => setTerm(e.target.value)} />
+        <input className="flex-1 rounded border px-2 py-1" placeholder={placeholder || `add ${label.toLowerCase()} term`} value={term} onChange={(e) => setTerm(e.target.value)} />
         <button className="rounded bg-blue-600 px-3 py-1 text-white hover:bg-blue-700">Add</button>
       </form>
       <div className="flex flex-wrap gap-2">

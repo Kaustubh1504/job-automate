@@ -10,6 +10,7 @@ they don't crash the poll.
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import requests
@@ -107,6 +108,32 @@ def wanted(title, include=None, exclude=None):
         return False
     t = (title or "").lower()
     return not include or any(re.search(rf"\b{re.escape(i.lower())}", t) for i in include)
+
+
+def hide_list():
+    """Everything switched off on the dashboard's /config page, by kind:
+    {"exclude": title words, "company": names, "source": source names}."""
+    out = {"exclude": keywords()[1], "company": [], "source": []}
+    try:
+        for r in _rest("keywords", {"select": "term,kind", "kind": "in.(company,source)"}):
+            out[r["kind"]].append(r["term"])
+    except Exception as e:
+        print(f"[config] hidden companies/sources unavailable: {e}", file=sys.stderr)
+    return out
+
+
+def hidden(title, company, source, off):
+    """True if a role is switched off. The one hide rule for every scraper,
+    applied before judging, storing or pinging; `off` is hide_list(). The
+    dashboard applies the same rule to stored rows (dashboard/lib/hidden.js).
+
+    A company matches on the start of its name, ignoring spaces and case, so
+    "Anduril" also covers "Anduril Industries" and the slug "andurilindustries"."""
+    flat = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    name = flat(company)
+    return (source in off["source"]
+            or any(name.startswith(flat(c)) for c in off["company"] if flat(c))
+            or excluded(title, off["exclude"]))
 
 
 def priority():

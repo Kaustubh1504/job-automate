@@ -193,7 +193,14 @@ def main(sources, state_file, with_stats=False, header=None, color=None, store_a
     if not token:
         sys.exit("GITHUB_TOKEN not set")
 
+    # Switched off on the dashboard's /config page: a source isn't polled at all,
+    # a company or title word is dropped here, before judging/storing/notifying.
+    off = config_store.hide_list()
+    sources = [s for s in sources if s["name"] not in off["source"]]
     new, live = poll_all(sources, state_file, token)
+    shown = lambda l: not config_store.hidden(l.title, l.company, l.source, off)
+    new = [l for l in new if shown(l)]
+    live = [l for l in live if shown(l)]
     # Drop non-software roles from the un-scoped board/listings feeds (Built In,
     # Simplify/vansh) before storing/notifying; SWE-curated sources pass through.
     # Keyword gate only (exclude drops, a domain term keeps) -- applied to `live`

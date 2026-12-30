@@ -3,7 +3,9 @@
 // keeps signed-out visitors on /login.
 //
 // Only the mailer is gated. The job views and /config are open, as they have
-// always been -- the matcher below is what keeps them that way.
+// always been. They run through here only for the session refresh: the root
+// layout reads the signed-in email to pick whose ticks to show (app/Viewer.js),
+// and an expired token would silently fall back to the owner's.
 
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
@@ -34,7 +36,8 @@ export async function proxy(request: NextRequest) {
   const { data } = await supabase.auth.getUser();
 
   const isLogin = request.nextUrl.pathname.startsWith("/login");
-  if (!data.user && !isLogin) {
+  const isMailer = request.nextUrl.pathname.startsWith("/mailer");
+  if (!data.user && isMailer) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     return NextResponse.redirect(url);
@@ -49,8 +52,12 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // The mailer only. The /api/mailer/* routes guard themselves with
-  // requireUser(), so they do not need to be listed here -- and listing the
-  // job views would put the whole dashboard behind a login.
-  matcher: ["/mailer/:path*", "/login"],
+  // The mailer, plus every other page for the session refresh only (only /mailer
+  // redirects to /login above). The /api/mailer/* routes guard themselves with
+  // requireUser(), so they do not need to be listed here.
+  matcher: [
+    "/mailer/:path*", "/login",
+    "/", "/config",
+    "/interns", "/newgrad", "/2027", "/all", "/jobspy", "/jobright", "/handshake", "/wellfound",
+  ],
 };

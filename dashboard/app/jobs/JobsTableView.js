@@ -6,6 +6,9 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { supabase } from '../../lib/supabase';
 import { groupByDay, formatDay, effectiveTs } from '../../lib/batches';
 import { notifyFlag27 } from '../../lib/flag27';
+import { scope, setMark, withMarks } from '../../lib/marks';
+import { useViewer } from '../Viewer';
+import { hiddenRule } from '../../lib/hidden';
 import { INTERN_RE, isNewGrad } from '../../lib/newgrad';
 
 // The main `jobs` table view, shared by the /all and /newgrad routes (role prop).
@@ -59,13 +62,13 @@ export default function JobsTableView({ role }) {
   const batchId = useSearchParams().get('batch');
   const pathname = usePathname();
 
+  const viewer = useViewer();
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    let q = supabase
+    let q = scope(supabase
       .from('jobs')
-      .select('*')
-      .not('dismissed', 'is', true) // hide soft-deleted rows (false or null shown)
+      .select('*'), viewer) // hide soft-deleted rows (false or null shown)
       .order('first_seen', { ascending: false })
       .limit(2000);
     if (sinceHours) {
@@ -74,11 +77,11 @@ export default function JobsTableView({ role }) {
       q = q.or(`posted_at.gte.${since},and(posted_at.is.null,first_seen.gte.${since})`);
     }
     if (priorityOnly) q = q.eq('priority', true);
-    const { data, error } = await q;
-    if (error) setError(error.message);
-    setJobs(data || []);
+    const [{ data, error }, rule] = await Promise.all([withMarks(q, 'jobs', viewer), hiddenRule()]);
+    if (error || rule.error) setError((error || rule.error).message);
+    setJobs((data || []).filter((j) => !rule.data(j)));
     setLoading(false);
-  }, [sinceHours, priorityOnly]);
+  }, [sinceHours, priorityOnly, viewer]);
 
   useEffect(() => {
     load();
@@ -88,7 +91,7 @@ export default function JobsTableView({ role }) {
   async function toggle(job, field) {
     const value = !job[field];
     setJobs((js) => js.map((j) => (j.id === job.id ? { ...j, [field]: value } : j)));
-    const { error } = await supabase.from('jobs').update({ [field]: value }).eq('id', job.id);
+    const { error } = await setMark('jobs', job.id, field, value, viewer);
     if (error) {
       setError(error.message);
       load(); // re-sync on failure
@@ -102,7 +105,7 @@ export default function JobsTableView({ role }) {
   // resurrect it. Upserts don't touch `dismissed`, so it stays hidden for good.
   async function remove(job) {
     setJobs((js) => js.filter((j) => j.id !== job.id));
-    const { error } = await supabase.from('jobs').update({ dismissed: true }).eq('id', job.id);
+    const { error } = await setMark('jobs', job.id, 'dismissed', true, viewer);
     if (error) {
       setError(error.message);
       load(); // re-sync on failure (e.g. RLS blocked the update)

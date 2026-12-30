@@ -4,6 +4,9 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { groupByDay, formatDay, effectiveTs } from '../../lib/batches';
 import { notifyFlag27 } from '../../lib/flag27';
+import { scope, setMark, withMarks } from '../../lib/marks';
+import { useViewer } from '../Viewer';
+import { hiddenRule } from '../../lib/hidden';
 import { isNewGrad } from '../../lib/newgrad';
 
 // Centralised new-grad view: pulls new-grad roles from every job-board table,
@@ -42,33 +45,25 @@ export default function NewGradView() {
   const [sinceHours, setSinceHours] = useState(24);
   const [hideApplied, setHideApplied] = useState(true);
 
+  const viewer = useViewer();
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     const since = sinceHours ? new Date(Date.now() - sinceHours * 3600 * 1000).toISOString() : null;
 
-    // Config title filter (same keywords table config_store uses). Applied to
-    // JobSpy's loose keyword-search results so unrelated titles (nurse, sales,
-    // etc.) don't surface here as new grad.
-    const { data: kw } = await supabase.from('keywords').select('term,kind');
-    const inc = (kw || []).filter((k) => k.kind === 'include').map((k) => k.term.toLowerCase());
-    const exc = (kw || []).filter((k) => k.kind === 'exclude').map((k) => k.term.toLowerCase());
-    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const titleOk = (title) => {
-      const t = (title || '').toLowerCase();
-      if (exc.some((x) => new RegExp(`\\b${esc(x)}\\b`).test(t.replace(/_/g, ' ')))) return false; // exclude wins
-      return inc.length === 0 || inc.some((i) => new RegExp(`\\b${esc(i)}`).test(t));               // include at word-start
-    };
+    const rule = await hiddenRule();
+    const hidden = rule.data;
 
     const results = await Promise.all(
       BOARDS.map(async (b) => {
-        let q = supabase.from(b.table).select('*').not('dismissed', 'is', true).limit(1000);
+        let q = scope(supabase.from(b.table).select('*'), viewer).limit(1000);
         if (since) {
           q = q.or(`posted_at.gte.${since},and(posted_at.is.null,first_seen.gte.${since})`);
         }
-        const { data, error } = await q;
+        const { data, error } = await withMarks(q, b.table, viewer);
         if (error) return { err: `${b.table}: ${error.message}` };
-        const norm = (data || []).filter(isNewGrad).map((r) => ({
+        const norm = (data || []).filter((r) => isNewGrad(r) && !hidden(r)).map((r) => ({
           key: `${b.table}:${r.id}`,
           table: b.table,
           id: r.id,
@@ -90,13 +85,12 @@ export default function NewGradView() {
     );
 
     const errs = results.filter((r) => r.err).map((r) => r.err);
+    if (rule.error) errs.push(`keywords: ${rule.error.message}`);
     setError(errs.length ? errs.join(' · ') : null);
 
     // newest first, then dedupe the same role across boards (company + title).
-    // JobSpy rows must also pass the config title filter (its search is loose).
     const merged = results
       .flatMap((r) => r.rows || [])
-      .filter((r) => r.table !== 'jobspy_jobs' || titleOk(r.title))
       .sort((a, b) => tsNum(b) - tsNum(a));
     const seen = new Set();
     const deduped = [];
@@ -108,7 +102,7 @@ export default function NewGradView() {
     }
     setRows(deduped);
     setLoading(false);
-  }, [sinceHours]);
+  }, [sinceHours, viewer]);
 
   useEffect(() => {
     load();
@@ -117,7 +111,7 @@ export default function NewGradView() {
   async function toggle(row, field) {
     const value = !row[field];
     setRows((rs) => rs.map((r) => (r.key === row.key ? { ...r, [field]: value } : r)));
-    const { error } = await supabase.from(row.table).update({ [field]: value }).eq('id', row.id);
+    const { error } = await setMark(row.table, row.id, field, value, viewer);
     if (error) {
       setError(error.message);
       load();
@@ -128,7 +122,7 @@ export default function NewGradView() {
 
   async function remove(row) {
     setRows((rs) => rs.filter((r) => r.key !== row.key));
-    const { error } = await supabase.from(row.table).update({ dismissed: true }).eq('id', row.id);
+    const { error } = await setMark(row.table, row.id, 'dismissed', true, viewer);
     if (error) {
       setError(error.message);
       load();

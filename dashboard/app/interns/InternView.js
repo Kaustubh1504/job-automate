@@ -4,6 +4,9 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { groupByDay, formatDay, effectiveTs } from '../../lib/batches';
 import { notifyFlag27 } from '../../lib/flag27';
+import { referredIds, scope, setMark, withMarks } from '../../lib/marks';
+import { useViewer } from '../Viewer';
+import { hiddenRule } from '../../lib/hidden';
 
 // Centralised intern view: pulls intern roles from every job-board table, merges
 // them into one feed, dedupes across boards, and groups by posting day. This is
@@ -51,40 +54,35 @@ export default function InternView({ referredOnly } = {}) {
   const [sinceHours, setSinceHours] = useState(referredOnly ? null : 24);
   const [hideApplied, setHideApplied] = useState(!referredOnly);
 
+  const viewer = useViewer();
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     const since = sinceHours ? new Date(Date.now() - sinceHours * 3600 * 1000).toISOString() : null;
 
-    // Config title filter (same keywords table config_store uses). Applied to
-    // JobSpy's loose keyword-search results so unrelated titles (nurse, sales,
-    // etc.) don't surface here as interns. Empty/unreadable -> no filtering.
-    const { data: kw } = await supabase.from('keywords').select('term,kind');
-    const inc = (kw || []).filter((k) => k.kind === 'include').map((k) => k.term.toLowerCase());
-    const exc = (kw || []).filter((k) => k.kind === 'exclude').map((k) => k.term.toLowerCase());
-    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const titleOk = (title) => {
-      const t = (title || '').toLowerCase();
-      if (exc.some((x) => new RegExp(`\\b${esc(x)}\\b`).test(t.replace(/_/g, ' ')))) return false; // exclude wins
-      return inc.length === 0 || inc.some((i) => new RegExp(`\\b${esc(i)}`).test(t));               // include at word-start
-    };
+    const rule = await hiddenRule();
+    const hidden = rule.data;
 
     const results = await Promise.all(
       BOARDS.map(async (b) => {
         // The 2027 list keeps flagged roles even after they're dismissed
         // elsewhere -- the Flag27 tick is the curation, dismiss shouldn't undo it.
         let q = supabase.from(b.table).select('*').limit(1000);
-        if (referredOnly) q = q.eq('referred', true);
-        else q = q.not('dismissed', 'is', true);
+        if (referredOnly && viewer) {
+          const picks = await referredIds(b.table, viewer);
+          if (picks.error) return { err: `${b.table}: ${picks.error.message}` };
+          q = q.in('id', picks.data);
+        } else if (referredOnly) q = q.eq('referred', true);
+        else q = scope(q, viewer);
         if (since) {
           q = q.or(`posted_at.gte.${since},and(posted_at.is.null,first_seen.gte.${since})`);
         }
-        const { data, error } = await q;
+        const { data, error } = await withMarks(q, b.table, viewer, { keepDismissed: referredOnly });
         if (error) return { err: `${b.table}: ${error.message}` };
-        // Claude's "not relevant" verdict hides a role (engine/llm_fit.py); an
-        // unjudged one (null) still shows. A Referral pick overrides it.
+        // A Referral pick overrides the hide rule.
         const norm = (data || [])
-          .filter((r) => isIntern(r) && (referredOnly || r.llm_junior_ok !== false))
+          .filter((r) => isIntern(r) && (referredOnly || !hidden(r)))
           .map((r) => ({
           key: `${b.table}:${r.id}`,
           table: b.table,
@@ -105,14 +103,12 @@ export default function InternView({ referredOnly } = {}) {
     );
 
     const errs = results.filter((r) => r.err).map((r) => r.err);
+    if (rule.error) errs.push(`keywords: ${rule.error.message}`);
     setError(errs.length ? errs.join(' · ') : null);
 
     // newest first, then dedupe the same role across boards (company + title).
-    // JobSpy rows must also pass the config title filter (its search is loose) --
-    // unless referredOnly, where an explicit Referral pick overrides the filter.
     const merged = results
       .flatMap((r) => r.rows || [])
-      .filter((r) => referredOnly || r.table !== 'jobspy_jobs' || titleOk(r.title))
       .sort((a, b) => tsNum(b) - tsNum(a));
     const seen = new Set();
     const deduped = [];
@@ -124,7 +120,7 @@ export default function InternView({ referredOnly } = {}) {
     }
     setRows(deduped);
     setLoading(false);
-  }, [sinceHours, referredOnly]);
+  }, [sinceHours, referredOnly, viewer]);
 
   useEffect(() => {
     load();
@@ -133,7 +129,7 @@ export default function InternView({ referredOnly } = {}) {
   async function toggle(row, field) {
     const value = !row[field];
     setRows((rs) => rs.map((r) => (r.key === row.key ? { ...r, [field]: value } : r)));
-    const { error } = await supabase.from(row.table).update({ [field]: value }).eq('id', row.id);
+    const { error } = await setMark(row.table, row.id, field, value, viewer);
     if (error) {
       setError(error.message);
       load();
@@ -144,7 +140,7 @@ export default function InternView({ referredOnly } = {}) {
 
   async function remove(row) {
     setRows((rs) => rs.filter((r) => r.key !== row.key));
-    const { error } = await supabase.from(row.table).update({ dismissed: true }).eq('id', row.id);
+    const { error } = await setMark(row.table, row.id, 'dismissed', true, viewer);
     if (error) {
       setError(error.message);
       load();
