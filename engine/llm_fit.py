@@ -12,9 +12,11 @@ gate+dedup set is a few hundred rows/day, while jobhive's raw scrape alone is
 and NUworks is judged (see run.py UNJUDGED_SOURCES); jobspy_scraper.py judges
 its own new rows.
 
-Only jobhive carries a job description. Every other source is judged from its
-title, company and location. On jobhive, engine/yoe.py runs first as a free
-prefilter: a full-time JD that states "8+ years" never reaches the model.
+jobhive carries its job descriptions; for the other sources the caller fetches
+one (jd.py, jobspy_scraper.py), and a role whose description can't be read is
+judged from its title, company and location. On jobhive, engine/yoe.py runs
+first as a free prefilter: a full-time JD that states "8+ years" never reaches
+the model.
 
 Transport is the **Claude Code CLI** (`claude -p`), not the Anthropic SDK, so
 this runs on the subscription rather than a per-token API key. Consequences
@@ -119,7 +121,10 @@ SYSTEM = (
     "4. If the role is an internship or co-op: true only for a Summer 2027 "
     "internship. One that names another term (Fall, Spring, Winter, a multi-season "
     "co-op) or an earlier year such as 2026 is false; one that names no term or year "
-    "is true. Rules 5-9 do not apply to internships.\n"
+    "is true. An internship only for PhD students (\"currently enrolled in a PhD "
+    "program\" as a requirement) is false; one also open to master's students, or "
+    "that only prefers a PhD, is not. Asking for bachelor's students does not rule "
+    "out this candidate. Rules 5-9 do not apply to internships.\n"
     f"5. If the posting asks for MORE than {MAX_YEARS_EXP} years of experience anywhere, "
     "false. This includes preferred, nice-to-have, and bonus qualifications, not just "
     "the required ones: \"Preferred: 3+ years\" is false.\n"

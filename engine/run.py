@@ -35,6 +35,7 @@ from notifiers.base import get_notifier  # noqa: E402
 from poller import poll_all  # noqa: E402
 from canonical import canonicalize  # noqa: E402
 from classify import is_priority  # noqa: E402
+import jd  # noqa: E402
 import llm_fit  # noqa: E402
 from newgrad import is_newgrad  # noqa: E402
 import config_store  # noqa: E402
@@ -141,11 +142,12 @@ FIT_WORKERS = int(os.environ.get("JOBFIT_WORKERS", "4"))
 def judge_fit(listings):
     """Attach Haiku's relevance verdict (engine/llm_fit.py) to the new listings.
 
-    Every source but UNJUDGED_SOURCES is judged, from its title alone where it
-    carries no JD. jobhive is the exception: it sets `description` only on rows
-    worth a call, so a jobhive row without one (a full-time JD stating more than
-    the years bar, see collectors/jobhive.py) is skipped. Every failure leaves
-    the verdict as it was; the row still stores.
+    Every source but UNJUDGED_SOURCES is judged, from the job description behind
+    its link (jd.py), or its title alone where that can't be read. jobhive
+    already has the JD: it sets `description` only on rows worth a call, so a
+    jobhive row without one (a full-time JD stating more than the years bar, see
+    collectors/jobhive.py) is skipped. Every failure leaves the verdict as it
+    was; the row still stores.
     """
     candidates = [l for l in listings
                   if l.source not in UNJUDGED_SOURCES
@@ -156,11 +158,12 @@ def judge_fit(listings):
     verdicts = {}
     with ThreadPoolExecutor(max_workers=FIT_WORKERS) as pool:
         futures = {
-            # full_description() may make a network call (Apple), so it runs
-            # inside the worker, not while submitting.
+            # Reading the JD is a network call, so it runs inside the worker, not
+            # while submitting.
             pool.submit(lambda l=l: llm_fit.judge(l.title, l.company,
                                                   ", ".join(l.locations),
-                                                  full_description(l))): l.key
+                                                  full_description(l) if l.source == "jobhive"
+                                                  else jd.fetch(l.url))): l.key
             for l in candidates
         }
         for future in futures:

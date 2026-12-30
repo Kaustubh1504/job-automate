@@ -12,8 +12,9 @@ EnvironmentFile=/home/rpi/job-automate/.env
 # No argument = the fast sources only (GitHub repos + Built In). jobhive's slow
 # ATS scrape now runs separately via job-automate-jobhive.service.
 ExecStart=/home/rpi/job-automate/.venv/bin/python /home/rpi/job-automate/engine/run.py
-# Fast sources finish in a couple of minutes; generous headroom.
-TimeoutStartSec=300
+# Polling takes a couple of minutes; the rest is Claude reading each new job's
+# description. A run killed here loses its new jobs, so be generous.
+TimeoutStartSec=1800
 
 # No [Install]: this is triggered by job-automate.timer (and runnable on demand
 # with `systemctl start job-automate.service`). run.py stays runnable manually too.
